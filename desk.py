@@ -7,6 +7,9 @@ Hooks append events to sessions.jsonl; desk.md is rebuilt from it.
   desk show                 print the desk to the terminal
   desk close <id> [note]    close a session (id prefix is enough)
   desk reopen <id>          reopen a closed or removed session
+  desk todo <id> [--due WHEN] [note]
+                            park a session for later (WHEN: YYYY-MM-DD [HH:MM] or tomorrow [HH:MM]);
+                            it moves to Needs you when due, and leaves To do once you work in it again
   desk rm <id>...           drop sessions from the desk for good (resuming won't bring them back)
   desk sweep [--days N]     add sessions the hooks missed; close ones whose PR merged
   desk hook [codex]         hook entry point (reads the hook JSON on stdin; Claude unless "codex")
@@ -19,7 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HOME = Path.home()
@@ -312,8 +315,11 @@ def fold(events):
             x["live"] = True
             x["turns"] += 1
             x["last"], x["question"] = e.get("last"), e.get("question", False)
-            if not prompted_before(e.get("prompt_ts") or x.get("prompt_ts"), x.get("closed_ts")):
+            prompt = e.get("prompt_ts") or x.get("prompt_ts")
+            if not prompted_before(prompt, x.get("closed_ts")):
                 x["closed"] = False  # a new prompt after the close: back on the list
+            if x.get("todo") and not prompted_before(prompt, x.get("todo_ts")):
+                x["todo"] = None  # worked on again: no longer parked
         elif kind == "end":
             x["live"] = False
         elif kind == "found":
@@ -321,11 +327,14 @@ def fold(events):
             x["turns"] = max(x["turns"], e.get("turns", 1))
             x["last"], x["question"] = e.get("last"), e.get("question", False)
         elif kind == "close":
-            x["closed"], x["note"], x["closed_ts"] = True, e.get("note"), e["ts"]
+            x["closed"], x["note"], x["closed_ts"], x["todo"] = True, e.get("note"), e["ts"], None
+        elif kind == "todo":
+            x["todo"], x["todo_ts"] = {"note": e.get("note"), "due": e.get("due")}, e["ts"]
         elif kind == "rm":
             x["removed"] = True  # sticky: later turns do not undo it, only reopen
         elif kind == "reopen":
             x["closed"] = x["removed"] = False
+            x["todo"] = None
     return s
 
 
@@ -341,22 +350,50 @@ def entry(x):
     where = (x.get("cwd") or "?").replace(str(HOME), "~")
     br = x.get("branch")
     tag = " · found by sweep" if x["found"] else ""
+    if x.get("todo") and x["live"]:
+        tag += " · live"  # parked but still open in a terminal: don't resume it twice
     agent = x.get("agent", "claude")
     out = [f"- **{x.get('title') or '(untitled)'}** `{x['sid'][:8]}` {agent} · {where}"
            f"{' @ ' + br if br else ''} · {ago(x['last_ts'])}{tag}"]
-    if x.get("last"):
+    todo = x.get("todo")
+    if todo:
+        due = f" (due {_local(todo['due']).strftime('%a %d %b %H:%M')})" if todo.get("due") else ""
+        label = "Due" if is_due(todo) else "To do"
+        out.append(f"  > {label}: {todo.get('note') or '(no note)'}{due if label == 'To do' else ''}")
+    elif x.get("last"):
         out.append(f"  > {x['last']}")
     resume = f"codex resume {x['sid']}" if agent == "codex" else f"claude -r {x['sid']}"
     return out + [f"  `cd {where} && {resume}`", ""]
 
 
+def _local(ts):
+    return datetime.fromisoformat(ts)
+
+
+def is_due(todo):
+    return bool(todo and todo.get("due")) and _local(todo["due"]) <= datetime.now()
+
+
+def parse_due(when, base=None):
+    """Local time from 'YYYY-MM-DD [HH:MM]' or 'tomorrow [HH:MM]'; a bare day means 09:00."""
+    base = base or datetime.now()
+    m = re.fullmatch(r"\s*(tomorrow|\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}):(\d{2}))?\s*", when or "")
+    if not m:
+        sys.exit(f"desk: can't read due {when!r}: use YYYY-MM-DD [HH:MM] or tomorrow [HH:MM]")
+    day = (base + timedelta(days=1)).date() if m[1] == "tomorrow" else datetime.strptime(m[1], "%Y-%m-%d").date()
+    return datetime(day.year, day.month, day.day, int(m[2] or 9), int(m[3] or 0))
+
+
 def render():
     s = fold(read_ledger())
     open_ = [x for x in s.values() if not x["closed"] and not x["removed"] and x["turns"] > 0]
+    parked = [x for x in open_ if x.get("todo") and not is_due(x["todo"])]
+    rest = [x for x in open_ if x not in parked]
     groups = [
-        ("Needs you: ended on a question", [x for x in open_ if x.get("question")]),
-        ("Live in a terminal", [x for x in open_ if not x.get("question") and x["live"]]),
-        ("Exited: resume to continue", [x for x in open_ if not x.get("question") and not x["live"]]),
+        ("Needs you: ended on a question or due", [x for x in rest if x.get("question") or is_due(x.get("todo"))]),
+        ("To do: parked for later", parked),
+        ("Live in a terminal", [x for x in rest if not x.get("question") and not x.get("todo") and x["live"]]),
+        ("Exited: resume to continue", [x for x in rest if not x.get("question") and not x.get("todo") and not x["live"]]),
     ]
     lines = [f"# Desk", "",
              f"{len(open_)} open · rebuilt {datetime.now().strftime('%a %d %b %H:%M')} · "
@@ -420,7 +457,7 @@ def sweep(days=14):
     # close open, exited sessions whose branch has a merged PR
     for x in fold(read_ledger()).values():
         br, cwd = x.get("branch") or "", x.get("cwd")
-        if x["closed"] or x["removed"] or x["live"] or br in TRUNK or not cwd or not Path(cwd).is_dir():
+        if x["closed"] or x["removed"] or x["live"] or x.get("todo") or br in TRUNK or not cwd or not Path(cwd).is_dir():
             continue
         try:
             r = subprocess.run(["gh", "pr", "list", "--head", br, "--state", "merged",
@@ -463,6 +500,18 @@ def main(argv):
             append({"ev": "reopen", "sid": sid})
             render()
         print(f"reopened {sid[:8]}")
+    elif cmd == "todo" and len(argv) > 2:
+        sid = resolve(argv[2])
+        rest = argv[3:]
+        due = None
+        if "--due" in rest:
+            i = rest.index("--due")
+            due = parse_due(" ".join(rest[i + 1:i + 2])).isoformat(timespec="minutes")
+            rest = rest[:i] + rest[i + 2:]
+        with locked():
+            append({"ev": "todo", "sid": sid, "note": " ".join(rest) or None, "due": due})
+            render()
+        print(f"parked {sid[:8]}" + (f" until {due.replace('T', ' ')}" if due else ""))
     elif cmd == "rm" and len(argv) > 2:
         sids = [resolve(p) for p in argv[2:]]
         with locked():

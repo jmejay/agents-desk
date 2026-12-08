@@ -48,6 +48,8 @@ cd ~/code/myapp && codex resume <session-id>
 
 **5. Finish.** Tell the session the work is done. Each session is told its desk id at start and to run `desk close <id> "<one-line outcome>"` when you say so. From another terminal: `desk close <id> "outcome"`. The outcome is kept in `sessions.jsonl` with the close.
 
+**Park one for later.** `desk todo <id> --due "tomorrow 09:00" "check the overnight build"` moves it to a **To do** section with your note. When it's due it moves into Needs you. Prompting the session again takes it off To do. `--due` takes `YYYY-MM-DD [HH:MM]` or `tomorrow [HH:MM]` and can be left out. `desk sweep` never closes a to-do.
+
 **6. Changed your mind.** Prompt a closed session again and it comes back on its own. Or `desk reopen <id>`.
 
 **7. Throw one away.** `desk rm <id>` drops it for good; resuming won't bring it back (only `desk reopen` will).

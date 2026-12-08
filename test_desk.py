@@ -240,3 +240,91 @@ def test_concurrent_hooks_keep_every_event_and_a_valid_desk(tmp_path):
     assert md.startswith("# Desk") and "16 open" in md
     assert (tmp_path / "desk" / "status").read_text() == "0 16\n"
     assert not list((tmp_path / "desk").glob("*.tmp"))
+
+
+# ---------- to do: a session parked for later ----------
+
+TODO_SID = "01a1eeee-0000"
+
+
+def parked(desk, monkeypatch, codex_home, *args):
+    add_thread(codex_home, TODO_SID, name="Relay UTM rollout")
+    codex_turn(desk, monkeypatch, TODO_SID, "Merged and live in DEV.")
+    desk.main(["desk", "todo", TODO_SID[:8], *args])
+
+
+def section(md, name):
+    """The entries under the `## <name>` heading, up to the next heading."""
+    part = md.split(f"## {name}", 1)
+    return part[1].split("\n## ", 1)[0] if len(part) == 2 else ""
+
+
+def test_todo_parks_a_session_with_its_note(desk, monkeypatch, codex_home, clock):
+    parked(desk, monkeypatch, codex_home, "--due", "2099-01-01 09:00", "check the 02:00 build")
+    md = desk_md(desk)
+    todo = section(md, "To do")
+    assert TODO_SID[:8] in todo
+    assert "> To do: check the 02:00 build (due Thu 01 Jan 09:00)" in todo
+    assert TODO_SID[:8] not in section(md, "Live") + section(md, "Exited") + section(md, "Needs you")
+
+
+def test_todo_inside_its_own_turn_stays_parked(desk, monkeypatch, codex_home, clock):
+    add_thread(codex_home, TODO_SID)
+    codex_hook(desk, monkeypatch, "UserPromptSubmit", TODO_SID, turn_id="t1", prompt="park this")
+    desk.main(["desk", "todo", TODO_SID[:8], "later"])  # the agent runs this during the turn
+    codex_hook(desk, monkeypatch, "Stop", TODO_SID, turn_id="t1", last_assistant_message="Parked.")
+    assert TODO_SID[:8] in section(desk_md(desk), "To do")
+
+
+def test_working_in_the_session_again_clears_the_todo(desk, monkeypatch, codex_home, clock):
+    parked(desk, monkeypatch, codex_home, "later")
+    codex_turn(desk, monkeypatch, TODO_SID, "Checked the build.")
+    md = desk_md(desk)
+    assert TODO_SID[:8] not in section(md, "To do")
+    assert "Checked the build." in md
+
+
+def test_a_due_todo_needs_you_and_counts_in_the_status(desk, monkeypatch, codex_home, clock):
+    parked(desk, monkeypatch, codex_home, "--due", "2000-01-01 09:00", "check the build")
+    md = desk_md(desk)
+    assert TODO_SID[:8] in section(md, "Needs you")
+    assert "> Due: check the build" in section(md, "Needs you")
+    assert TODO_SID[:8] not in section(md, "To do")
+    assert (desk.ROOT / "status").read_text().split()[0] == "1"
+
+
+def test_close_and_reopen_clear_the_todo(desk, monkeypatch, codex_home, clock):
+    parked(desk, monkeypatch, codex_home, "later")
+    desk.main(["desk", "close", TODO_SID[:8], "done"])
+    assert TODO_SID[:8] not in desk_md(desk)
+    desk.main(["desk", "reopen", TODO_SID[:8]])
+    assert TODO_SID[:8] not in section(desk_md(desk), "To do")
+
+
+def test_sweep_never_closes_a_todo(desk, monkeypatch, codex_home, clock, tmp_path):
+    parked(desk, monkeypatch, codex_home, "later")
+    monkeypatch.setattr(desk, "PROJECTS", tmp_path / "none")
+    for e in desk.read_ledger():
+        e["branch"] = "feat/merged"
+    fake = subprocess.CompletedProcess([], 0, stdout='[{"url": "https://x/pr/1"}]', stderr="")
+    monkeypatch.setattr(desk.subprocess, "run", lambda *a, **k: fake)
+    monkeypatch.setattr(desk, "fold", lambda ev, _f=desk.fold: {
+        k: {**v, "branch": "feat/merged", "cwd": str(tmp_path), "live": False} for k, v in _f(ev).items()})
+    desk.sweep()
+    assert not any(e["ev"] == "close" for e in desk.read_ledger())
+
+
+@pytest.mark.parametrize("when,expected", [
+    ("2026-12-09 09:30", "2026-12-09T09:30"),
+    ("2026-12-09", "2026-12-09T09:00"),
+    ("tomorrow", "2026-11-21T09:00"),
+    ("tomorrow 08:15", "2026-11-21T08:15"),
+])
+def test_due_accepts_dates_and_tomorrow(desk, when, expected):
+    base = datetime(2026, 11, 20, 17, 0)
+    assert desk.parse_due(when, base).isoformat(timespec="minutes") == expected
+
+
+def test_bad_due_is_refused(desk):
+    with pytest.raises(SystemExit):
+        desk.parse_due("next-ish", datetime(2026, 11, 20, 17, 0))
