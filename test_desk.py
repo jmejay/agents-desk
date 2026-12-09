@@ -284,12 +284,12 @@ def test_working_in_the_session_again_clears_the_todo(desk, monkeypatch, codex_h
     assert "Checked the build." in md
 
 
-def test_a_due_todo_needs_you_and_counts_in_the_status(desk, monkeypatch, codex_home, clock):
+def test_a_due_todo_stays_in_to_do_and_counts_in_the_status(desk, monkeypatch, codex_home, clock):
     parked(desk, monkeypatch, codex_home, "--due", "2000-01-01 09:00", "check the build")
     md = desk_md(desk)
-    assert TODO_SID[:8] in section(md, "Needs you")
-    assert "> Due: check the build" in section(md, "Needs you")
-    assert TODO_SID[:8] not in section(md, "To do")
+    assert TODO_SID[:8] in section(md, "To do")
+    assert "> Due: check the build (due Sat 01 Jan 09:00)" in section(md, "To do")
+    assert TODO_SID[:8] not in section(md, "Needs you")
     assert (desk.ROOT / "status").read_text().split()[0] == "1"
 
 

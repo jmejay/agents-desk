@@ -359,7 +359,7 @@ def entry(x):
     if todo:
         due = f" (due {_local(todo['due']).strftime('%a %d %b %H:%M')})" if todo.get("due") else ""
         label = "Due" if is_due(todo) else "To do"
-        out.append(f"  > {label}: {todo.get('note') or '(no note)'}{due if label == 'To do' else ''}")
+        out.append(f"  > {label}: {todo.get('note') or '(no note)'}{due}")
     elif x.get("last"):
         out.append(f"  > {x['last']}")
     resume = f"codex resume {x['sid']}" if agent == "codex" else f"claude -r {x['sid']}"
@@ -387,10 +387,10 @@ def parse_due(when, base=None):
 def render():
     s = fold(read_ledger())
     open_ = [x for x in s.values() if not x["closed"] and not x["removed"] and x["turns"] > 0]
-    parked = [x for x in open_ if x.get("todo") and not is_due(x["todo"])]
+    parked = [x for x in open_ if x.get("todo")]  # due or not: a to-do stays in To do until worked on
     rest = [x for x in open_ if x not in parked]
     groups = [
-        ("Needs you: ended on a question or due", [x for x in rest if x.get("question") or is_due(x.get("todo"))]),
+        ("Needs you: ended on a question", [x for x in rest if x.get("question")]),
         ("To do: parked for later", parked),
         ("Live in a terminal", [x for x in rest if not x.get("question") and not x.get("todo") and x["live"]]),
         ("Exited: resume to continue", [x for x in rest if not x.get("question") and not x.get("todo") and not x["live"]]),
@@ -412,7 +412,8 @@ def render():
     os.replace(tmp, DESK_MD)
     # one line for the status line: "<needs you> <open>"
     tmp = ROOT / f"status.{os.getpid()}.tmp"
-    tmp.write_text(f"{len(groups[0][1])} {len(open_)}\n")
+    due = sum(1 for x in parked if is_due(x["todo"]))  # a due to-do still needs you
+    tmp.write_text(f"{len(groups[0][1]) + due} {len(open_)}\n")
     os.replace(tmp, ROOT / "status")
     return open_
 
