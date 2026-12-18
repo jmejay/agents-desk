@@ -11,6 +11,8 @@ Hooks append events to sessions.jsonl; desk.md is rebuilt from it.
                             park a session for later (WHEN: YYYY-MM-DD [HH:MM] or tomorrow [HH:MM]);
                             it moves to Needs you when due, and leaves To do once you work in it again
   desk rm <id>...           drop sessions from the desk for good (resuming won't bring them back)
+  desk exclude [add|rm <dir>]
+                            list, add or remove folders whose sessions stay off the desk (and everything under them)
   desk sweep [--days N]     add sessions the hooks missed; close ones whose PR merged
   desk hook [codex]         hook entry point (reads the hook JSON on stdin; Claude unless "codex")
 """
@@ -29,6 +31,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("DESK_DIR") or HOME / ".desk")
 LEDGER = ROOT / "sessions.jsonl"
 DESK_MD = ROOT / "desk.md"
+EXCLUDE = ROOT / "exclude"  # one folder per line; sessions in or under it are left off the desk
 PROJECTS = HOME / ".claude" / "projects"
 CODEX_HOME = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
 CODEX_INTERACTIVE = {"cli", "vscode"}  # not exec (headless) or subagents
@@ -384,9 +387,42 @@ def parse_due(when, base=None):
     return datetime(day.year, day.month, day.day, int(m[2] or 9), int(m[3] or 0))
 
 
+def _tilde(d):
+    """'~/a/', '/Users/me/a' -> '~/a': the form kept in the exclude file."""
+    d = os.path.normpath(os.path.expanduser(d.strip()))
+    return "~" + d[len(str(HOME)):] if d == str(HOME) or d.startswith(str(HOME) + os.sep) else d
+
+
+def excluded():
+    try:
+        return [l.strip() for l in EXCLUDE.read_text().splitlines() if l.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def is_excluded(cwd, dirs):
+    if not cwd:
+        return False
+    cwd = os.path.normpath(cwd)
+    for d in dirs:
+        d = os.path.expanduser(d)
+        if cwd == d or cwd.startswith(d.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def set_excluded(dirs):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = ROOT / f"exclude.{os.getpid()}.tmp"
+    tmp.write_text("".join(d + "\n" for d in dirs))
+    os.replace(tmp, EXCLUDE)
+
+
 def render():
     s = fold(read_ledger())
-    open_ = [x for x in s.values() if not x["closed"] and not x["removed"] and x["turns"] > 0]
+    skip = excluded()
+    open_ = [x for x in s.values() if not x["closed"] and not x["removed"] and x["turns"] > 0
+             and not is_excluded(x.get("cwd"), skip)]
     parked = [x for x in open_ if x.get("todo")]  # due or not: a to-do stays in To do until worked on
     rest = [x for x in open_ if x not in parked]
     groups = [
@@ -520,6 +556,18 @@ def main(argv):
                 append({"ev": "rm", "sid": sid})
             render()
         print("removed " + " ".join(sid[:8] for sid in sids))
+    elif cmd == "exclude":
+        op, dirs = (argv[2] if len(argv) > 2 else "list"), [_tilde(d) for d in argv[3:]]
+        if op in ("add", "rm") and dirs:
+            with locked():
+                cur = excluded()
+                cur = cur + [d for d in dirs if d not in cur] if op == "add" else [d for d in cur if d not in dirs]
+                set_excluded(cur)
+                render()
+        elif op != "list":
+            print(__doc__.strip())
+            return
+        print("\n".join(excluded()))
     elif cmd == "sweep":
         days = int(argv[argv.index("--days") + 1]) if "--days" in argv else 14
         sweep(days)

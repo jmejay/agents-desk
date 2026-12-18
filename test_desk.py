@@ -328,3 +328,41 @@ def test_due_accepts_dates_and_tomorrow(desk, when, expected):
 def test_bad_due_is_refused(desk):
     with pytest.raises(SystemExit):
         desk.parse_due("next-ish", datetime(2026, 11, 20, 17, 0))
+
+
+# ---------- excluded folders ----------
+
+def stop_in(desk, monkeypatch, sid, cwd):
+    run_hook(desk, monkeypatch, {"hook_event_name": "Stop", "session_id": sid, "cwd": cwd,
+                                 "last_assistant_message": "Done?"})
+
+
+def test_excluded_folder_drops_its_sessions_from_the_desk_and_status(desk, monkeypatch, clock, capsys):
+    personal = str(desk.HOME / "personal")
+    stop_in(desk, monkeypatch, "aaaa0000-personal", personal + "/desk")
+    stop_in(desk, monkeypatch, "bbbb0000-lookalike", personal + "ized")  # same prefix, different folder
+    stop_in(desk, monkeypatch, "cccc0000-work", "/repo")
+    desk.main(["desk", "exclude", "add", "~/personal/"])
+    md = desk_md(desk)
+    assert "aaaa0000" not in md
+    assert "bbbb0000" in md and "cccc0000" in md
+    assert "2 open" in md
+    assert (desk.ROOT / "status").read_text().split() == ["2", "2"]
+    capsys.readouterr()
+    desk.main(["desk", "exclude"])
+    assert capsys.readouterr().out.strip() == "~/personal"
+
+
+def test_excluded_folder_hides_new_sessions_and_unexcluding_brings_them_back(desk, monkeypatch, clock):
+    desk.main(["desk", "exclude", "add", str(desk.HOME / "personal")])
+    stop_in(desk, monkeypatch, "aaaa0000-personal", str(desk.HOME / "personal"))
+    assert "aaaa0000" not in desk_md(desk)
+    desk.main(["desk", "exclude", "rm", "~/personal"])
+    assert "aaaa0000" in desk_md(desk)
+    assert desk.excluded() == []
+
+
+def test_exclude_add_is_idempotent(desk):
+    desk.main(["desk", "exclude", "add", "~/personal"])
+    desk.main(["desk", "exclude", "add", "~/personal/"])
+    assert desk.excluded() == ["~/personal"]

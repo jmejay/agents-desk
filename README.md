@@ -56,6 +56,8 @@ cd ~/code/myapp && codex resume <session-id>
 
 **8. Tidy up.** `desk sweep` closes exited sessions whose branch PR has merged, and picks up any Claude or Codex sessions the hooks missed in the last 14 days (`--days N` to change).
 
+**8. Keep folders off the desk.** `desk exclude add ~/personal` leaves every session in or under that folder off the desk and out of the count, including ones already there; `desk exclude rm <dir>` brings them back, and `desk exclude` lists them (`~/.desk/exclude`, one per line). In Herdr, the ▾ next to the Desk title does the same.
+
 Nothing ever closes because it's old.
 
 ## Install
